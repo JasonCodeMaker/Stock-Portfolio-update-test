@@ -42,7 +42,8 @@ function installedExe() {
     }
   return null;
 }
-const exeVersion = (exe) => ps(`(Get-Item '${exe}').VersionInfo.ProductVersion`);
+// Windows reports four parts (1.4.29.0); the app version has three.
+const exeVersion = (exe) => ps(`(Get-Item '${exe}').VersionInfo.ProductVersion`).split(".").slice(0, 3).join(".");
 const running = () => ps("@(Get-Process 'Stock Portfolio' -ErrorAction SilentlyContinue).Count") !== "0";
 async function stopApp() {
   for (let i = 0; i < 20 && running(); i++) {
