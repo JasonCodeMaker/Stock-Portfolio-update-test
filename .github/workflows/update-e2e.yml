@@ -1,0 +1,116 @@
+name: Update end-to-end
+
+# Builds two test versions of Stock Portfolio that look for updates in THIS repository, then proves on
+# a disposable Windows machine that the released version can be upgraded in place and can then update
+# itself. Test installers are published only here, never in the application's own repository.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit of JasonCodeMaker/Stock-Portfolio to test
+        required: true
+        default: main
+      released:
+        description: Released version to start from
+        required: true
+        default: 1.4.29
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      A: 9.${{ github.run_number }}.0
+      B: 9.${{ github.run_number }}.1
+      C: 9.${{ github.run_number }}.2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          repository: JasonCodeMaker/Stock-Portfolio
+          ref: ${{ inputs.ref }}
+          path: app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        working-directory: app/desktop
+        run: npm ci --ignore-scripts
+
+      - name: Build the transition build and the next version
+        shell: bash
+        working-directory: app/desktop
+        run: |
+          for v in "$A" "$B"; do
+            npm version "$v" --no-git-tag-version --allow-same-version > /dev/null
+            npm run build
+            npx electron-builder --win nsis --x64 --publish never \
+              -c.publish.provider=github -c.publish.owner=${{ github.repository_owner }} -c.publish.repo=${{ github.event.repository.name }}
+            mkdir -p "$GITHUB_WORKSPACE/builds/$v"
+            cp ../release/desktop/Stock-Portfolio-Setup-$v-x64.exe ../release/desktop/Stock-Portfolio-Setup-$v-x64.exe.blockmap ../release/desktop/latest.yml "$GITHUB_WORKSPACE/builds/$v/"
+            cat ../release/desktop/win-unpacked/resources/app-update.yml
+          done
+
+      - name: Download the released version
+        shell: bash
+        run: |
+          mkdir -p builds/released
+          gh release download "v${{ inputs.released }}" --repo JasonCodeMaker/Stock-Portfolio --pattern "*.exe" --dir builds/released
+          ls -la builds/released
+
+      - name: Publish the next version here
+        shell: bash
+        run: |
+          printf '## New\n- Test release notes line one\n- Test release notes line two\n## Fixed\n- A test fix\n' > notes.md
+          gh release create "v$B" builds/$B/* --repo "${{ github.repository }}" --title "Test $B" --notes-file notes.md --latest
+
+      - name: "Test: released → transition → self-update"
+        shell: bash
+        run: |
+          node harness/e2e.cjs main --desktop "$GITHUB_WORKSPACE/app/desktop" \
+            --old "$(ls $GITHUB_WORKSPACE/builds/released/*.exe)" \
+            --transition "$GITHUB_WORKSPACE/builds/$A/Stock-Portfolio-Setup-$A-x64.exe" \
+            --a "$A" --b "$B" --out "$GITHUB_WORKSPACE/evidence"
+
+      - name: "Test: no network"
+        if: always()
+        shell: bash
+        run: node harness/e2e.cjs offline --desktop "$GITHUB_WORKSPACE/app/desktop" --b "$B" --out "$GITHUB_WORKSPACE/evidence"
+
+      - name: Publish a release whose installer does not match its manifest
+        shell: bash
+        run: |
+          mkdir bad
+          cp "builds/$B/Stock-Portfolio-Setup-$B-x64.exe" "bad/Stock-Portfolio-Setup-$C-x64.exe"
+          size=$(stat -c %s "bad/Stock-Portfolio-Setup-$C-x64.exe")
+          wrong=$(printf 'not the installer' | openssl dgst -sha512 -binary | openssl base64 -A)
+          printf 'version: %s\nfiles:\n  - url: Stock-Portfolio-Setup-%s-x64.exe\n    sha512: %s\n    size: %s\npath: Stock-Portfolio-Setup-%s-x64.exe\nsha512: %s\nreleaseDate: %s\n' \
+            "$C" "$C" "$wrong" "$size" "$C" "$wrong" "'$(date -u +%Y-%m-%dT%H:%M:%S.000Z)'" > bad/latest.yml
+          cat bad/latest.yml
+          gh release create "v$C" bad/* --repo "${{ github.repository }}" --title "Test $C (wrong hash)" --notes "Deliberately broken." --latest
+
+      - name: "Test: wrong hash"
+        shell: bash
+        run: node harness/e2e.cjs tampered --desktop "$GITHUB_WORKSPACE/app/desktop" --b "$B" --c "$C" --out "$GITHUB_WORKSPACE/evidence"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Update end-to-end: ${{ inputs.released }} → $A → $B"
+            for f in evidence/results-*.json; do
+              [ -f "$f" ] && node -e 'for (const r of JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))) console.log(`- **${r.name}** ${r.detail ? "— " + String(r.detail).replace(/\n/g," ").slice(0,600) : ""}`)' "$f"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence
+          path: evidence
