@@ -214,7 +214,18 @@ const phases = {
     const { app, page } = await launch();
     await openLedger(page);
     const before = await ledger(page);
-    const found = await until(page, (s) => s.status === "failed" || s.status === "ready" || s.status === "current", 900, "tampered release");
+    // A release published seconds ago may not be visible yet, so ask again until the app sees it.
+    let found, asked = 0;
+    const all = [];
+    for (;;) {
+      found = await until(page, (s) => s.status === "failed" || s.status === "ready" || s.status === "current", 900, "tampered release");
+      all.push(...found.seen);
+      if (found.last.status !== "current" || ++asked > 30) break;
+      await sleep(20000);
+      await page.evaluate(() => window.portfolio.updateCheck());
+    }
+    found.seen = all;
+    found.asked = asked;
     assert.equal(found.last.status, "failed", `a package with a wrong hash must not become ready: ${JSON.stringify(found)}`);
     assert.ok(found.seen.some((s) => s.status === "downloading"), `the bad package was offered: ${JSON.stringify(found.seen)}`);
     assert.ok(/sha512 checksum mismatch/i.test(logText()), logText().slice(-2000));
@@ -224,7 +235,7 @@ const phases = {
     await app.close();
     await stopApp();
     assert.equal(exeVersion(exe), opt.b, "the bad package was not installed");
-    record("Wrong hash: the package is rejected and never offered", `${opt.c} downloaded, rejected; still on ${opt.b}; states ${found.seen.map((s) => `${s.status}@${s.at}s`).join(" → ")}`);
+    record("Wrong hash: the package is rejected and never offered", `${opt.c} downloaded, rejected; still on ${opt.b}; seen after ${found.asked} extra check(s); states ${found.seen.map((s) => `${s.status}@${s.at}s`).join(" → ")}`);
   },
 };
 
