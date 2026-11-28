@@ -15,6 +15,8 @@ const { values: opt, positionals: [phase] } = parseArgs({
   options: Object.fromEntries(["desktop", "old", "transition", "a", "b", "c", "out"].map((k) => [k, { type: "string" }])),
   allowPositionals: true,
 });
+for (const key of ["desktop", "old", "transition", "out"]) if (opt[key]) opt[key] = path.resolve(opt[key]);
+for (const key of ["old", "transition"]) if (opt[key] !== undefined) assert.ok(fs.existsSync(opt[key]), `${key} installer not found: ${opt[key]}`);
 const { _electron: electron } = require(path.join(opt.desktop, "node_modules", "playwright-core"));
 fs.mkdirSync(opt.out, { recursive: true });
 const results = [];
